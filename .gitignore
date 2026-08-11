@@ -1,0 +1,10 @@
+.DS_Store
+.superpowers/
+__pycache__/
+*.pyc
+.venv/
+work/
+*.db
+*.npy
+models/
+tests/fixtures/

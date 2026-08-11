@@ -1842,10 +1842,12 @@ def test_score_uses_mean_of_top_frames_not_max():
         {"shot_id": 2, "t_s": 4.0, "emb_idx": 4},
         {"shot_id": 2, "t_s": 5.0, "emb_idx": 5},
     ]
-    sims = np.array([0.30, 0.31, 0.29,     # план 1: ровно хороший
-                     0.90, 0.05, 0.05])    # план 2: один выброс
+    sims = np.array([0.40, 0.41, 0.39,     # план 1: ровно хороший, среднее 0.400
+                     0.90, 0.05, 0.05])    # план 2: один выброс, среднее 0.333
     scored = score_shots(frame_rows, sims, top_frames=3)
     assert scored[1][0] > scored[2][0]
+    # а по максимуму порядок был бы обратным — ради этого этап и существует
+    assert max(sims[3:]) > max(sims[:3])
 
 
 def test_score_reports_best_frame_timestamp():
@@ -2258,8 +2260,9 @@ def test_index_then_status(tmp_path, tiny_video, capsys):
 
 
 def test_search_on_empty_index_exits_cleanly(tmp_path, capsys):
-    db = tmp_path / "empty.db"
-    assert main(["search", "anything", "--db", str(db)]) == 0
+    # --work обязателен: без него CLI создаст каталог work/ в корне репозитория
+    db, work = tmp_path / "empty.db", tmp_path / "work"
+    assert main(["search", "anything", "--db", str(db), "--work", str(work)]) == 0
     assert "ничего не найдено" in capsys.readouterr().out.lower()
 ```
 

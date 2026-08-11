@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "Bash(curl -s \"https://api.github.com/repos/Anil-matcha/AI-Youtube-Shorts-Generator/contents/.env.example\")",
+      "Bash(python3 -c ' *)",
+      "Bash(curl -s \"https://api.github.com/repos/Anil-matcha/AI-Youtube-Shorts-Generator/contents/requirements-local.txt\")",
+      "Bash(curl -s \"https://api.github.com/repos/Anil-matcha/AI-Youtube-Shorts-Generator/contents/shorts_generator\")",
+      "Bash(command -v brew)",
+      "Bash(brew --version)",
+      "Bash(curl -sI --max-time 10 https://huggingface.co)",
+      "Bash(curl -sI --max-time 10 https://github.com)",
+      "Bash(python3 -c \"import sys; print\\(sys.version\\)\")",
+      "Bash(./venv/bin/pip install *)",
+      "Bash(./venv/bin/pip list *)",
+      "Bash(command -v whisper-cli whisper-cpp)",
+      "Bash(whisper-cli --help)",
+      "Bash(curl -s \"https://commons.wikimedia.org/w/api.php?action=query&format=json&list=search&srsearch=filetype:video%20russian&srnamespace=6&srlimit=15\")",
+      "Bash(curl -s -A 'reel-test-bench/0.1 \\(research; saygon91@gmail.com\\)' -G https://commons.wikimedia.org/w/api.php --data-urlencode action=query --data-urlencode format=json --data-urlencode prop=imageinfo --data-urlencode 'iiprop=url|size|mime|extmetadata' --data-urlencode 'titles=File:How to make an article in Russian Wikinews.webm|File:Russian Orthodox Crowning Ceremony.webm|File:Easter in Russia with admin russian wikinews Alexander Krassotkin.webm')",
+      "Bash(python3 -)",
+      "Bash(ffmpeg -v error -y -i How_to_make_an_article_in_Russian_Wikinews.webm -ar 16000 -ac 1 -c:a pcm_s16le talk.wav)",
+      "Bash(ffprobe -v error -show_entries format=duration -of csv=p=0 talk.wav)",
+      "Bash(./venv/bin/python clipbench.py event.mp4 mps 1.0)"
+    ]
+  }
+}
