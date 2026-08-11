@@ -1,0 +1,42 @@
+# src/reelindex/config.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Config:
+    # proxy
+    proxy_height: int = 720
+    proxy_crf: int = 23
+    proxy_preset: str = "veryfast"
+    audio_sample_rate: int = 16000
+    # расхождение заявленной и фактической длительности, выше которого файл помечается
+    duration_mismatch_tolerance: float = 0.02
+
+    # frame sampling
+    sample_fps: float = 1.0
+    metric_frame_size: tuple[int, int] = (320, 180)
+
+    # embeddings
+    clip_model: str = "ViT-B-32"
+    clip_pretrained: str = "laion2b_s34b_b79k"
+    embedding_dim: int = 512
+
+    # speech
+    # доля речи в дорожке, ниже которой файл считается неречевым и ASR пропускается
+    speech_coverage_threshold: float = 0.05
+    asr_model_filename: str = "ggml-small.bin"
+    asr_language: str = "ru"
+
+    # search
+    # верные попадания в замере дали 0.30-0.32, отсутствующие понятия 0.17-0.24
+    similarity_threshold: float = 0.25
+    # число лучших кадров плана, по которым усредняется его оценка
+    shot_top_frames: int = 3
+    # выше этой близости планы считаются дублями и схлопываются
+    duplicate_threshold: float = 0.95
+
+    # assembly
+    target_width: int = 1080
+    target_height: int = 1920
+    target_fps: int = 30
+    clip_seconds: float = 3.0
