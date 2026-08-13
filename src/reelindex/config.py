@@ -21,6 +21,11 @@ class Config:
     audio_sample_rate: int = 16000
     # расхождение заявленной и фактической длительности, выше которого файл помечается
     duration_mismatch_tolerance: float = 0.02
+    # запасная частота кадров для прокси, когда avg_frame_rate источника не
+    # удалось определить (сломанные метаданные и т.п.); голый -fps_mode cfr
+    # без явной -r хуже, чем отсутствие режима кадров вовсе, поэтому фикс
+    # -r нужен всегда
+    proxy_fallback_fps: float = 30.0
 
     # frame sampling
     sample_fps: float = 1.0

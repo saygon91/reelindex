@@ -4,7 +4,42 @@ import subprocess
 from pathlib import Path
 
 from .config import Config
+from .probe import _fraction
 from .store import Store
+
+
+def source_avg_fps(path: str | Path, fallback: float) -> float:
+    """Средняя частота кадров источника: отношение числа кадров к
+    длительности (avg_frame_rate), а не эвристика декодера.
+
+    r_frame_rate (то, что сохраняется в probe()/media.fps для других целей)
+    — это внутренняя эвристика ffmpeg, а не измеренная частота. На
+    источнике с непрерывно неравномерными интервалами кадров она может в
+    разы превышать реальную среднюю: измерено на файле с 61 кадром за
+    7.44с (реально ~8.2 кадра/с), где ffprobe отдавал r_frame_rate=25/1.
+    Кодирование в CFR по такой частоте раздувает число кадров в прокси
+    почти втрое — почти все лишние кадры оказываются буквальными дублями.
+    avg_frame_rate = nb_frames / duration осмысленна и для VFR, поэтому
+    берём её напрямую у исходника, не трогая probe.py и поле fps в базе —
+    у них свои потребители.
+
+    Если avg_frame_rate не удалось получить или разобрать (сломанный файл,
+    ffprobe не справился), возвращается `fallback`, а не 0 и не пустое
+    значение: голый -fps_mode cfr без явной -r ffmpeg использует
+    собственную частоту по умолчанию, которая с реальной частотой
+    источника не совпадает и расхождение длительности только усугубляет.
+    """
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=avg_frame_rate", "-of", "json", str(path)],
+        capture_output=True, text=True,
+    ).stdout
+    try:
+        streams = json.loads(out).get("streams", [])
+        fps = _fraction(streams[0]["avg_frame_rate"])
+        return fps if fps > 0 else fallback
+    except (ValueError, KeyError, IndexError):
+        return fallback
 
 
 def decoded_duration(path: str | Path) -> float:
@@ -52,15 +87,17 @@ def make_proxy(store: Store, media_id: int, workdir: str | Path,
     # (экранные записи, часть телефонных съёмок) без -fps_mode cfr дают
     # прокси, чья фактически декодируемая длительность расходится с
     # заявленной — сверка ниже ложно помечает целый файл duration_mismatch.
-    # -vsync устарел в ffmpeg 8.x, поэтому используем -fps_mode. Частоту не
-    # прибиваем числом — берём номинальную частоту источника (row["fps"],
-    # r_frame_rate из probe()), меняется только равномерность кадров.
-    # Без -r сам -fps_mode cfr подставляет собственную частоту по умолчанию
-    # (25 fps), которая с частотой источника не совпадает и только усугубляет
-    # расхождение длительности.
-    fps_args = ["-fps_mode", "cfr"]
-    if row["fps"] and row["fps"] > 0:
-        fps_args += ["-r", str(row["fps"])]
+    # -vsync устарел в ffmpeg 8.x, поэтому используем -fps_mode.
+    #
+    # -r всегда указываем явно и берём из source_avg_fps(), а не из
+    # row["fps"] (r_frame_rate): на истинно VFR-источниках r_frame_rate —
+    # эвристика ffmpeg, которая может в разы превышать реальную среднюю
+    # частоту и раздувает число кадров в прокси дублями. Голый -fps_mode
+    # cfr без -r ещё хуже: тогда ffmpeg берёт собственную частоту по
+    # умолчанию, не совпадающую с источником, поэтому при нераспознанной
+    # частоте используем запасное значение из конфига, а не пропускаем -r.
+    fps = source_avg_fps(source, cfg.proxy_fallback_fps)
+    fps_args = ["-fps_mode", "cfr", "-r", str(fps)]
     # Никакого -hwaccel videotoolbox: на этой машине аппаратный декод втрое
     # медленнее софтверного из-за копирования кадров из GPU-памяти (замерено).
     subprocess.run(

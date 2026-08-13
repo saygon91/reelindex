@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 
@@ -47,6 +48,50 @@ def vfr_video(tmp_path_factory):
     _run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0",
           "-i", str(listing), "-c", "copy", str(out)])
     return out
+
+
+@pytest.fixture(scope="session")
+def irregular_video(tmp_path_factory):
+    """Источник с непрерывно неравномерными интервалами между кадрами (в
+    отличие от vfr_video — не стык CFR-кусков, а один поток, где каждый
+    следующий интервал отличается от предыдущего). Строим через select с
+    квазислучайным условием (кратность 7, 11, 13 или 17) поверх 30fps —
+    сохранённые кадры ложатся на исходную шкалу времени неравномерно.
+
+    r_frame_rate у такого файла — эвристика ffmpeg (обычно совпадает с
+    частотой источника до select, здесь 30) и сильно завышена относительно
+    реальной средней частоты (~9-10 кадров/с); именно это и ловит тест.
+    """
+    d = tmp_path_factory.mktemp("irregular_fixtures")
+    out = d / "irregular.mp4"
+    _run(["ffmpeg", "-v", "error", "-y",
+          "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=8",
+          "-vf", "select='eq(mod(n\\,7)\\,0)+eq(mod(n\\,11)\\,0)"
+                 "+eq(mod(n\\,13)\\,0)+eq(mod(n\\,17)\\,0)'",
+          "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out)])
+    return out
+
+
+def _video_packet_count(path) -> int:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+         "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    ).stdout
+    return int(out.strip())
+
+
+def _video_packet_intervals(path) -> list[float]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "packet=pts_time", "-of", "json", str(path)],
+        capture_output=True, text=True,
+    ).stdout
+    times = sorted(
+        float(p["pts_time"]) for p in json.loads(out).get("packets", [])
+        if p.get("pts_time") is not None
+    )
+    return [round(b - a, 3) for a, b in zip(times, times[1:])]
 
 
 def test_make_proxy_produces_video_and_audio(tmp_path, tiny_video):
@@ -107,3 +152,73 @@ def test_vfr_source_proxy_has_no_false_duration_mismatch(tmp_path, vfr_video):
     tolerance = Config().duration_mismatch_tolerance
     assert abs(row["duration_decoded_s"] - probed) / probed <= tolerance
     store.close()
+
+
+def test_irregular_vfr_proxy_frame_count_not_inflated(tmp_path, irregular_video):
+    """r_frame_rate — не то же самое, что реальная средняя частота: на
+    непрерывно неравномерном источнике она может в разы её превышать.
+    Если брать -r из r_frame_rate, CFR-транскод раздувает число кадров
+    прокси дублями (в замере — почти втрое). Нужно ориентироваться на
+    avg_frame_rate, а прокси на выходе всё равно обязан быть CFR.
+    """
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(irregular_video, src / "irregular.mp4")
+    store = Store.connect(tmp_path / "index.db")
+    (media_id,) = ingest_folder(store, src)
+
+    source_frames = _video_packet_count(irregular_video)
+    proxy, _ = make_proxy(store, media_id, tmp_path / "work", Config())
+    proxy_frames = _video_packet_count(proxy)
+
+    # Кратного раздувания быть не должно (наблюдавшийся баг — ~3.15x).
+    assert proxy_frames < source_frames * 1.5, (
+        f"proxy_frames={proxy_frames} source_frames={source_frames}: "
+        "похоже на раздувание дублями кадров из-за неверной частоты"
+    )
+
+    # Сам прокси обязан быть CFR: интервалы между кадрами равны.
+    intervals = _video_packet_intervals(proxy)
+    assert len(set(intervals)) == 1, f"прокси не CFR: интервалы {set(intervals)}"
+    store.close()
+
+
+def test_unrecognized_fps_falls_back_to_config_not_bare_cfr(tmp_path, tiny_video, monkeypatch):
+    """Если avg_frame_rate источника не удалось определить, make_proxy
+    обязан явно указать -r из cfg.proxy_fallback_fps, а не выдать голый
+    -fps_mode cfr: без -r ffmpeg подставляет свою частоту по умолчанию,
+    которая с источником не совпадает и делает расхождение длительности
+    только хуже (замерено в раунде правок 1: 0.111 против 0.056 без
+    -fps_mode вовсе).
+    """
+    store, media_id = _one_media(tmp_path, tiny_video)
+    cfg = Config()
+
+    # Симулируем "частоту не удалось определить": source_avg_fps обязана
+    # в этом случае вернуть переданный ей fallback — проверяем именно это
+    # поведение через реальный вызов make_proxy, а не мокаем сам факт.
+    monkeypatch.setattr(
+        "reelindex.proxy.source_avg_fps",
+        lambda path, fallback: fallback,
+    )
+
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy(args, **kwargs):
+        calls.append(list(args))
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr("reelindex.proxy.subprocess.run", spy)
+
+    make_proxy(store, media_id, tmp_path / "work", cfg)
+    store.close()
+
+    video_cmd = calls[0]
+    assert "-fps_mode" in video_cmd
+    fps_mode_idx = video_cmd.index("-fps_mode")
+    assert video_cmd[fps_mode_idx + 1] == "cfr"
+    # Голый -fps_mode cfr без -r запрещён при любом исходе.
+    assert "-r" in video_cmd
+    r_idx = video_cmd.index("-r")
+    assert video_cmd[r_idx + 1] == str(cfg.proxy_fallback_fps)
