@@ -1,6 +1,10 @@
+import shutil
 import subprocess
 import pytest
-from reelindex.speech import detect_speech, speech_coverage
+from reelindex.config import Config
+from reelindex.ingest import ingest_folder
+from reelindex.speech import detect_speech, speech_coverage, store_speech
+from reelindex.store import Store
 
 pytestmark = pytest.mark.slow
 
@@ -40,3 +44,35 @@ def test_detect_speech_empty_file_returns_empty(tmp_path):
     empty = tmp_path / "empty.wav"
     empty.write_bytes(b"")
     assert detect_speech(empty) == []
+
+
+def test_detect_speech_corrupt_file_returns_empty(tmp_path):
+    """Частично записанный/битый wav — не пустой, но нечитаемый. Предыдущий
+    этап зовёт ffmpeg с check=False именно потому, что отсутствие звуковой
+    дорожки — норма; если ffmpeg упал на середине, файл остаётся ненулевого
+    размера, но soundfile.read бросит LibsndfileError."""
+    garbage = tmp_path / "garbage.wav"
+    garbage.write_bytes(b"RIFF____WAVEfmt not a real wav, just junk bytes" * 10)
+    assert detect_speech(garbage) == []
+
+
+def test_store_speech_is_idempotent(tmp_path, tiny_video, monkeypatch):
+    """Повторный вызов на возобновлении не должен множить строки speech."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "one.mp4")
+    store = Store.connect(tmp_path / "index.db")
+    (media_id,) = ingest_folder(store, src)
+
+    monkeypatch.setattr("reelindex.speech.detect_speech",
+                         lambda wav_path: [(0.0, 1.0), (1.5, 2.0)])
+
+    store_speech(store, media_id, tmp_path / "audio.wav", Config())
+    store_speech(store, media_id, tmp_path / "audio.wav", Config())
+
+    row = store.conn.execute(
+        "SELECT COUNT(*) AS n FROM speech WHERE media_id = ?", (media_id,)
+    ).fetchone()
+    assert row["n"] == 2
+    assert store.job_status(media_id, "speech") == "done"
+    store.close()
