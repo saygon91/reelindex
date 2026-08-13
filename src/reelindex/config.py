@@ -4,6 +4,16 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Config:
+    # ingest
+    # расширения файлов, которые обходчик считает видео; frozenset — иначе
+    # изменяемое значение по умолчанию не примет @dataclass(frozen=True)
+    video_suffixes: frozenset[str] = frozenset(
+        {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mts", ".mpg"}
+    )
+    # sha1_of хэширует не весь файл (гигабайты — слишком дорого), а первые и
+    # последние sha1_sample_bytes байт плюс размер файла
+    sha1_sample_bytes: int = 8 << 20
+
     # proxy
     proxy_height: int = 720
     proxy_crf: int = 23
