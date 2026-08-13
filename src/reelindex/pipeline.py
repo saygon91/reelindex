@@ -12,7 +12,13 @@
 место, попадётся битый файл. Статус пары (media_id, stage) в таблице jobs
 превращает повторный запуск в продолжение, а не в начало заново: этап
 пропускается, если его статус уже "done" (для asr — ещё и "skipped").
-Ошибка одного файла пишется в jobs и не прерывает обход остальных.
+Ошибка одного файла пишется в jobs и не прерывает обход остальных. Это не
+редкая гонка, а гарантированный исход любого прерывания посреди этапа
+кадров — поэтому `_index_frames` перед стартом чистит уже вставленные
+строки этого media_id (тем же приёмом, что store_speech/store_transcript).
+Дописываемый файл эмбеддингов при этом не откатывается: векторы прерванного
+прогона остаются на диске ничем не адресуемыми — они не портят данные (ни
+одна строка `frames` на них не сошлётся), только занимают место.
 """
 from pathlib import Path
 
@@ -80,6 +86,20 @@ def _index_frames(store: Store, media_id: int, proxy: Path,
     prev_gray = None
     pending_rows: list[tuple] = []
     pending_frames: list = []
+    total = 0
+
+    # Прерывание посреди этого этапа — не крайний случай, а гарантированный
+    # исход любого обрыва здесь (крышка ноутбука, нехватка места, kill -9):
+    # каждый flush() коммитит только целые батчи, значит на диске всегда
+    # остаётся ровно N*frame_batch_size уже вставленных строк, а
+    # job_status "frames" не выставляется до самого конца. В отличие от
+    # store_speech/store_transcript этот проход раньше не чистил их перед
+    # повторным стартом — перезапуск дублировал уже закоммиченную часть
+    # вместо продолжения. DELETE здесь и коммит этого DELETE происходят в
+    # одной транзакции с первым же flush()/set_job ниже (тот же принцип,
+    # что и в store_speech), поэтому недописанный прогон не оставляет
+    # частично применённого удаления.
+    store.conn.execute("DELETE FROM frames WHERE media_id = ?", (media_id,))
 
     def flush() -> None:
         if not pending_frames:
@@ -102,9 +122,29 @@ def _index_frames(store: Store, media_id: int, proxy: Path,
                               metrics.blur, metrics.brightness, metrics.contrast,
                               metrics.clipped, metrics.motion))
         pending_frames.append(frame.bgr)
+        total += 1
         if len(pending_frames) >= cfg.frame_batch_size:
             flush()
     flush()
+
+    if total == 0:
+        # iter_frames на неоткрывшемся файле молча возвращает пустой
+        # генератор вместо исключения (OpenCV тянет свою сборку ffmpeg,
+        # отличную от системной, которой кодировался прокси — расхождение
+        # кодеков между ними реальность, а не гипотеза). Ноль кадров при
+        # заведомо ненулевой длительности медиа — это не пустой файл, а
+        # сбой декодера; статус "done" здесь навсегда вычеркнул бы контент
+        # из индекса молча. Границу берём из уже записанных полей медиа, а
+        # не заводим отдельный порог в Config.
+        row = store.get_media(media_id)
+        duration = row["duration_decoded_s"] or row["duration_probed_s"] or 0.0
+        if duration > 0:
+            raise RuntimeError(
+                f"iter_frames не отдал ни одного кадра для media_id={media_id} "
+                f"при длительности {duration:.2f}с — вероятно, локальный "
+                f"декодер (OpenCV) не смог открыть прокси"
+            )
+
     store.set_job(media_id, "frames", "done")
 
 
