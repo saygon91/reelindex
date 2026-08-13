@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import reelindex.embstore as embstore_mod
 from reelindex.embstore import EmbeddingStore
 
 
@@ -33,3 +34,27 @@ def test_wrong_dim_is_rejected(tmp_path):
     st = EmbeddingStore.open(tmp_path / "emb.npy", dim=4)
     with pytest.raises(ValueError):
         st.append(np.ones((1, 8), dtype=np.float32))
+
+
+def test_append_cost_does_not_grow_with_accumulated_size(tmp_path, monkeypatch):
+    """append не должен перечитывать/переписывать уже накопленные данные:
+    объём записи на диск за один вызов остаётся постоянным (размер батча),
+    а не растёт с числом уже сохранённых строк. Проверяем не время, а
+    фактический объём записанных байт по каждому вызову."""
+    st = EmbeddingStore.open(tmp_path / "emb.npy", dim=4)
+    written_bytes = []
+    original = embstore_mod._append_bytes
+
+    def spy(path, data):
+        written_bytes.append(len(data))
+        original(path, data)
+
+    monkeypatch.setattr(embstore_mod, "_append_bytes", spy)
+
+    batch = np.ones((1, 4), dtype=np.float32)
+    for _ in range(50):
+        st.append(batch)
+
+    row_bytes = 4 * np.dtype(np.float32).itemsize
+    assert written_bytes == [row_bytes] * 50
+    assert len(st) == 50
