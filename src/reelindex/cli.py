@@ -1,0 +1,110 @@
+# src/reelindex/cli.py
+"""Командная строка: индексация, поиск, сборка ролика, статус.
+
+Поиск и сборка не создают Embedder (загрузка весов CLIP — секунды), пока не
+убедились, что в EmbeddingStore вообще что-то есть: на пустом индексе это
+даёт мгновенный и понятный ответ вместо долгой загрузки модели ради
+заведомо пустой выдачи.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .assemble import hits_to_edl, render
+from .config import Config
+from .embed import Embedder, pick_device
+from .embstore import EmbeddingStore
+from .pipeline import index_folder
+from .search import search
+from .store import Store
+
+
+def _common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--db", default="index.db", help="путь к базе индекса")
+    parser.add_argument("--work", default="work", help="рабочий каталог (прокси, эмбеддинги)")
+    parser.add_argument("--model", default="models/ggml-small.bin",
+                         help="путь к весам whisper.cpp")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="reelindex")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_index = sub.add_parser("index", help="проиндексировать папку")
+    p_index.add_argument("folder")
+    _common(p_index)
+
+    p_search = sub.add_parser("search", help="найти отрезки по текстовому запросу")
+    p_search.add_argument("query")
+    p_search.add_argument("--limit", type=int, default=20)
+    p_search.add_argument("--min-blur", type=float, default=None)
+    p_search.add_argument("--min-duration", type=float, default=None)
+    _common(p_search)
+
+    p_cut = sub.add_parser("cut", help="собрать черновой ролик по запросу")
+    p_cut.add_argument("query")
+    p_cut.add_argument("-o", "--output", default="out.mp4")
+    p_cut.add_argument("--limit", type=int, default=8)
+    p_cut.add_argument("--music", default=None)
+    _common(p_cut)
+
+    p_status = sub.add_parser("status", help="показать состояние индекса")
+    _common(p_status)
+
+    args = parser.parse_args(argv)
+    cfg = Config()
+    store = Store.connect(args.db)
+
+    if args.command == "index":
+        index_folder(store, args.folder, args.work, cfg, args.model)
+        print(f"проиндексировано файлов: {len(store.list_media())}")
+        return 0
+
+    if args.command == "status":
+        rows = store.list_media()
+        if not rows:
+            print("индекс пуст")
+            return 0
+        for row in rows:
+            stages = store.conn.execute(
+                "SELECT stage, status FROM jobs WHERE media_id = ? ORDER BY stage",
+                (row["id"],),
+            ).fetchall()
+            marks = " ".join(f"{s['stage']}={s['status']}" for s in stages)
+            flag = f"  [{row['flags']}]" if row["flags"] else ""
+            print(f"{Path(row['path']).name}: {marks}{flag}")
+        return 0
+
+    # search и cut: до загрузки CLIP убеждаемся, что индексировать вообще
+    # есть что — на пустом эмбеддинг-хранилище это мгновенный честный ответ.
+    emb_store = EmbeddingStore.open(Path(args.work) / "embeddings.npy",
+                                    cfg.embedding_dim)
+    if len(emb_store) == 0:
+        print("ничего не найдено: индекс пуст")
+        return 0
+
+    embedder = Embedder.load(cfg, pick_device())
+    hits = search(store, emb_store, embedder, args.query, cfg,
+                  min_blur=getattr(args, "min_blur", None),
+                  min_duration=getattr(args, "min_duration", None),
+                  limit=args.limit)
+    if not hits:
+        print(f"ничего не найдено выше порога {cfg.similarity_threshold}")
+        return 0
+
+    if args.command == "search":
+        for hit in hits:
+            print(f"{hit.score:.3f}  {Path(hit.media_path).name}  "
+                  f"{hit.start_s:.1f}-{hit.end_s:.1f}s  лучший кадр {hit.best_t_s:.1f}s")
+        return 0
+
+    edl = hits_to_edl(store, hits, cfg)
+    out = render(edl, args.output, cfg, music_path=args.music)
+    print(json.dumps(edl, ensure_ascii=False, indent=1))
+    print(f"собрано: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
