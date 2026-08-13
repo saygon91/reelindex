@@ -54,12 +54,26 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     cfg = Config()
-    store = Store.connect(args.db)
 
     if args.command == "index":
+        store = Store.connect(args.db)
         index_folder(store, args.folder, args.work, cfg, args.model)
         print(f"проиндексировано файлов: {len(store.list_media())}")
         return 0
+
+    # status/search/cut только читают. Store.connect создаёт файл базы сам
+    # (это делает sqlite3.connect), а EmbeddingStore.open создаёт рабочий
+    # каталог и пустой файл эмбеддингов — оба вызова нельзя делать вслепую,
+    # иначе `reelindex search "..."` без явных --db/--work в пустом каталоге
+    # молча оставляет там 65 КБ базы с полной схемой и work/. Раз базы на
+    # диске ещё нет, значит `index` ни разу не запускался — сообщаем и
+    # выходим, не создав ни файла.
+    db_path = Path(args.db)
+    if not db_path.exists():
+        print(f"ничего не найдено: индекс пуст, база {db_path} ещё не создана "
+              f"(сначала выполните `reelindex index`)")
+        return 0
+    store = Store.connect(args.db)
 
     if args.command == "status":
         rows = store.list_media()
@@ -78,8 +92,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # search и cut: до загрузки CLIP убеждаемся, что индексировать вообще
     # есть что — на пустом эмбеддинг-хранилище это мгновенный честный ответ.
-    emb_store = EmbeddingStore.open(Path(args.work) / "embeddings.npy",
-                                    cfg.embedding_dim)
+    # Тот же принцип, что и с базой выше: если файла эмбеддингов ещё нет,
+    # EmbeddingStore.open не должен его create-ить только ради проверки —
+    # пустоту видно и по отсутствию файла на диске.
+    emb_path = Path(args.work) / "embeddings.npy"
+    if not emb_path.exists():
+        print("ничего не найдено: индекс пуст")
+        return 0
+    emb_store = EmbeddingStore.open(emb_path, cfg.embedding_dim)
     if len(emb_store) == 0:
         print("ничего не найдено: индекс пуст")
         return 0

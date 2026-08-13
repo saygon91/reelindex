@@ -7,6 +7,7 @@
 """
 import shutil
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -33,16 +34,28 @@ def indexed(tmp_path_factory):
     shutil.copy(FIXTURE, src / "ceremony.mp4")
     cfg = Config()
     store = Store.connect(root / "index.db")
-    # no-model.bin заведомо не существует: asr должен быть пропущен
-    # (skipped), а не провален — это тот самый случай, ради которого
-    # index_media проверяет Path(model_path).exists() до вызова whisper.
-    index_folder(store, src, root / "work", cfg, root / "no-model.bin")
+
+    # Путь к модели ОБЯЗАН существовать. index_media в pipeline.py решает,
+    # заходить ли внутрь store_transcript, по Path(model_path).exists() —
+    # если путь не существует, asr помечается "skipped" ещё до входа в
+    # функцию, где живёт настоящий фильтр по has_speech. С несуществующим
+    # путём (как было здесь раньше) asr="skipped" истинно независимо от
+    # того, есть ли в файле речь — ревью подтвердило это прямым
+    # экспериментом: синтетика с настоящей речью через тот же
+    # несуществующий путь тоже даёт asr="skipped", но при has_speech=1.
+    # Файл — пустая заглушка: настоящий whisper-cli ниже подменён шпионом
+    # и не должен быть вызван ни разу для этого ролика (в нём нет речи),
+    # поэтому валидность содержимого файла модели не имеет значения.
+    fake_model = root / "fake-model.bin"
+    fake_model.touch()
+    with patch("reelindex.asr.transcribe") as transcribe_spy:
+        index_folder(store, src, root / "work", cfg, fake_model)
     emb = EmbeddingStore.open(root / "work" / "embeddings.npy", cfg.embedding_dim)
-    return store, emb, Embedder.load(cfg, pick_device()), cfg
+    return store, emb, Embedder.load(cfg, pick_device()), cfg, transcribe_spy
 
 
 def test_relevant_query_finds_the_ceremony(indexed):
-    store, emb, embedder, cfg = indexed
+    store, emb, embedder, cfg, _ = indexed
     hits = search(store, emb, embedder, "a wedding ceremony in a church", cfg)
     assert hits, "запрос по тому, что в кадре есть, обязан что-то вернуть"
     assert hits[0].score >= cfg.similarity_threshold
@@ -50,18 +63,30 @@ def test_relevant_query_finds_the_ceremony(indexed):
 
 def test_absent_concept_returns_nothing(indexed):
     """Хора в этом ролике нет. Отсечка по порогу должна дать пустую выдачу."""
-    store, emb, embedder, cfg = indexed
+    store, emb, embedder, cfg, _ = indexed
     hits = search(store, emb, embedder,
                   "a football stadium full of fans at night", cfg)
     assert hits == []
 
 
 def test_ambient_footage_is_marked_speechless(indexed):
-    """Тот самый файл, на котором whisper выдавал девять галлюцинаций подряд."""
-    store, *_ = indexed
+    """Тот самый файл, на котором whisper выдавал девять галлюцинаций подряд.
+
+    Путь к модели в фикстуре `indexed` существует (см. её докстринг), так
+    что оркестрация (pipeline.index_media) реально заходит в
+    asr.store_transcript, и asr="skipped" здесь получается настоящим
+    фильтром по has_speech внутри неё, а не тем, что модели нет на диске.
+    transcribe_spy.assert_not_called() — прямое доказательство того, что до
+    вызова whisper дело не дошло: если фильтр по речи сломать (например,
+    убрать проверку `if not row["has_speech"]` в asr.store_transcript),
+    store_transcript вызовет transcribe() (тут — мок), и эта проверка
+    провалится, даже если кто-то попутно подделает статус в jobs.
+    """
+    store, _, _, _, transcribe_spy = indexed
     row = store.list_media()[0]
     assert row["has_speech"] == 0
     assert store.job_status(row["id"], "asr") == "skipped"
+    transcribe_spy.assert_not_called()
 
 
 def test_vad_finds_no_speech_in_ambient_audio(indexed):
