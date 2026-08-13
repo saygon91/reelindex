@@ -46,11 +46,26 @@ def make_proxy(store: Store, media_id: int, workdir: str | Path,
     audio = work / f"{media_id}_audio.wav"
     source = row["path"]
 
+    # Приводим кадры к постоянной частоте (CFR): следующий этап считает
+    # таймкод кадра как idx / src_fps, а эта арифметика верна только при
+    # постоянном шаге между кадрами. Источники с истинно переменной частотой
+    # (экранные записи, часть телефонных съёмок) без -fps_mode cfr дают
+    # прокси, чья фактически декодируемая длительность расходится с
+    # заявленной — сверка ниже ложно помечает целый файл duration_mismatch.
+    # -vsync устарел в ffmpeg 8.x, поэтому используем -fps_mode. Частоту не
+    # прибиваем числом — берём номинальную частоту источника (row["fps"],
+    # r_frame_rate из probe()), меняется только равномерность кадров.
+    # Без -r сам -fps_mode cfr подставляет собственную частоту по умолчанию
+    # (25 fps), которая с частотой источника не совпадает и только усугубляет
+    # расхождение длительности.
+    fps_args = ["-fps_mode", "cfr"]
+    if row["fps"] and row["fps"] > 0:
+        fps_args += ["-r", str(row["fps"])]
     # Никакого -hwaccel videotoolbox: на этой машине аппаратный декод втрое
     # медленнее софтверного из-за копирования кадров из GPU-памяти (замерено).
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-i", source,
-         "-vf", f"scale=-2:'min({cfg.proxy_height},ih)'",
+         "-vf", f"scale=-2:'min({cfg.proxy_height},ih)'", *fps_args,
          "-c:v", "libx264", "-preset", cfg.proxy_preset, "-crf", str(cfg.proxy_crf),
          "-pix_fmt", "yuv420p", "-an", str(proxy)],
         check=True, capture_output=True,
