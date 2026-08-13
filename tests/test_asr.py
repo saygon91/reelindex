@@ -78,3 +78,38 @@ def test_store_transcript_writes_segments_and_fts_when_media_has_speech(
                  store.conn.execute("SELECT text FROM transcript_fts").fetchall()]
     assert fts_texts == ["тест", "ещё"]
     store.close()
+
+
+def test_store_transcript_is_idempotent(tmp_path, tiny_video, monkeypatch):
+    """Возобновление прерванного обхода не должно множить строки транскрипта
+    и не должно расходить transcript_fts с основной таблицей."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "one.mp4")
+    store = Store.connect(tmp_path / "index.db")
+    (media_id,) = ingest_folder(store, src)
+    store.update_media(media_id, has_speech=1, audio_path=str(tmp_path / "audio.wav"))
+
+    fake_segments = [(0.0, 1.0, "тест"), (1.0, 2.0, "ещё")]
+    monkeypatch.setattr("reelindex.asr.transcribe", lambda *a, **k: fake_segments)
+
+    store_transcript(store, media_id, tmp_path / "audio.wav",
+                      tmp_path / "model.bin", Config())
+    written_second = store_transcript(store, media_id, tmp_path / "audio.wav",
+                                       tmp_path / "model.bin", Config())
+
+    assert written_second == 2
+    row = store.conn.execute(
+        "SELECT COUNT(*) AS n FROM transcript WHERE media_id = ?", (media_id,)
+    ).fetchone()
+    assert row["n"] == 2
+
+    matches = store.conn.execute(
+        "SELECT rowid FROM transcript_fts WHERE transcript_fts MATCH 'тест'"
+    ).fetchall()
+    assert len(matches) == 1
+    for m in matches:
+        assert store.conn.execute(
+            "SELECT 1 FROM transcript WHERE id = ?", (m["rowid"],)
+        ).fetchone() is not None
+    store.close()
