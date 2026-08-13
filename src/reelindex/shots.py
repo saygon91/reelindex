@@ -3,18 +3,24 @@ from pathlib import Path
 
 from scenedetect import ContentDetector, detect
 
+from .config import Config
 from .store import Store
 
 
-def detect_shots(path: str | Path) -> list[tuple[float, float]]:
+def detect_shots(path: str | Path, cfg: Config | None = None) -> list[tuple[float, float]]:
     """Границы планов в секундах. Пустой список означает отсутствие склеек."""
-    scenes = detect(str(path), ContentDetector())
+    if cfg is None:
+        cfg = Config()
+    scenes = detect(str(path), ContentDetector(threshold=cfg.shot_detector_threshold))
     # .seconds, не get_seconds() — последний объявлен устаревшим в 0.7.1
     return [(start.seconds, end.seconds) for start, end in scenes]
 
 
-def store_shots(store: Store, media_id: int, path: str | Path) -> list[int]:
-    shots = detect_shots(path)
+def store_shots(store: Store, media_id: int, path: str | Path,
+                 cfg: Config | None = None) -> list[int]:
+    if cfg is None:
+        cfg = Config()
+    shots = detect_shots(path, cfg)
     if not shots:
         # пустой список от детектора значит «склеек нет», а не «планов нет» —
         # съёмка с рук без монтажа всё равно должна попасть в индекс одним планом

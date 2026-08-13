@@ -31,6 +31,11 @@ class Config:
     sample_fps: float = 1.0
     metric_frame_size: tuple[int, int] = (320, 180)
 
+    # shot detection
+    # порог чувствительности PySceneDetect ContentDetector; 27.0 — дефолт
+    # самой библиотеки, здесь только проговариваем его явно, поведение не меняем
+    shot_detector_threshold: float = 27.0
+
     # embeddings
     clip_model: str = "ViT-B-32"
     clip_pretrained: str = "laion2b_s34b_b79k"

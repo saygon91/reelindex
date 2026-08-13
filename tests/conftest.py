@@ -22,3 +22,15 @@ def tiny_video(tmp_path_factory):
     _run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0",
           "-i", str(listing), "-c", "copy", str(out)])
     return out
+
+
+@pytest.fixture(scope="session")
+def static_video(tmp_path_factory):
+    """2 секунды 320x240@10fps сплошной заливки без единой монтажной склейки —
+    имитирует съёмку с рук, где сцен несколько, но склеек в файле нет."""
+    d = tmp_path_factory.mktemp("static_fixture")
+    out = d / "static.mp4"
+    _run(["ffmpeg", "-v", "error", "-y",
+          "-f", "lavfi", "-i", "color=c=blue:size=320x240:rate=10:duration=2",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out)])
+    return out
