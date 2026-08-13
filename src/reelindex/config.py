@@ -55,6 +55,13 @@ class Config:
     # выше этой близости планы считаются дублями и схлопываются
     duplicate_threshold: float = 0.95
 
+    # pipeline
+    # размер пачки кадров между записью в EmbeddingStore/frames: append()
+    # стоит O(размера батча), а не O(накопленного) (см. embstore.py), поэтому
+    # крупная пачка не штрафуется квадратично; 32 достаточно, чтобы не
+    # держать в памяти прокси-файл целиком на 8 ГБ RAM
+    frame_batch_size: int = 32
+
     # assembly
     target_width: int = 1080
     target_height: int = 1920
