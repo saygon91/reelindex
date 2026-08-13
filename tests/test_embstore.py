@@ -58,3 +58,45 @@ def test_append_cost_does_not_grow_with_accumulated_size(tmp_path, monkeypatch):
     row_bytes = 4 * np.dtype(np.float32).itemsize
     assert written_bytes == [row_bytes] * 50
     assert len(st) == 50
+
+
+def _truncate_mid_vector(path, dim: int, whole_vectors: int, extra_bytes: int) -> None:
+    """Обрезать файл на `whole_vectors` целых векторов плюс `extra_bytes` —
+    имитирует процесс, прерванный посреди записи очередного вектора."""
+    row_bytes = dim * np.dtype(np.float32).itemsize
+    with open(path, "r+b") as f:
+        f.truncate(whole_vectors * row_bytes + extra_bytes)
+
+
+def test_append_repairs_truncated_tail_without_corrupting_reads(tmp_path):
+    path = tmp_path / "emb.npy"
+    st = EmbeddingStore.open(path, dim=4)
+    st.append(np.array([[1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]], dtype=np.float32))
+    # обрываем файл посреди третьего вектора — ровно тот режим, в котором
+    # процесс индексации может быть прерван и продолжен
+    _truncate_mid_vector(path, dim=4, whole_vectors=2, extra_bytes=8)
+
+    recovered = EmbeddingStore.open(path, dim=4)
+    recovered.append(np.array([[9, 9, 9, 9]], dtype=np.float32))
+
+    assert len(recovered) == 3
+    values = recovered.all()
+    assert values.shape == (3, 4)
+    np.testing.assert_allclose(values[0], [1, 1, 1, 1])
+    np.testing.assert_allclose(values[1], [2, 2, 2, 2])
+    np.testing.assert_allclose(values[2], [9, 9, 9, 9])
+
+
+def test_append_indices_after_repair_point_to_written_rows(tmp_path):
+    path = tmp_path / "emb.npy"
+    st = EmbeddingStore.open(path, dim=4)
+    st.append(np.array([[1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]], dtype=np.float32))
+    _truncate_mid_vector(path, dim=4, whole_vectors=2, extra_bytes=8)
+
+    recovered = EmbeddingStore.open(path, dim=4)
+    new_ids = recovered.append(
+        np.array([[9, 9, 9, 9], [8, 8, 8, 8]], dtype=np.float32)
+    )
+
+    assert new_ids == [2, 3]
+    np.testing.assert_allclose(recovered.get(new_ids), [[9, 9, 9, 9], [8, 8, 8, 8]])

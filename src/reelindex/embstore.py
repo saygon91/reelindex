@@ -1,8 +1,11 @@
 # src/reelindex/embstore.py
+import logging
 import os
 from pathlib import Path
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 _DTYPE = np.float32
 
@@ -28,6 +31,14 @@ class EmbeddingStore:
     (в отличие от подхода «прочитать всё, конкатенировать, переписать всё»).
     `all`, `get` и `__len__` тоже не поднимают массив целиком: `__len__`
     смотрит на размер файла на диске, `all`/`get` читают через `np.memmap`.
+
+    Обрыв процесса посреди записи предыдущего батча — ожидаемый режим, а не
+    экзотика: индексация архива рассчитана на прерывание и продолжение.
+    Такой обрыв оставляет на диске неполный хвостовой вектор. Перед каждой
+    записью `append` проверяет размер файла и, если он не кратен размеру
+    строки, усекает файл до последнего целого вектора — иначе следующая
+    запись легла бы поверх неполного хвоста и после него, а `all()` начала
+    бы отдавать мусорную строку без единого исключения.
     """
 
     def __init__(self, path: Path, dim: int):
@@ -46,10 +57,25 @@ class EmbeddingStore:
     def __len__(self) -> int:
         return os.path.getsize(self.path) // self._row_bytes
 
+    def _repair_truncated_tail(self) -> int:
+        """Отбросить неполный хвостовой вектор, если файл обрывается не на
+        границе строки, и вернуть число целых векторов после этого."""
+        size = os.path.getsize(self.path)
+        whole = size // self._row_bytes
+        valid_size = whole * self._row_bytes
+        if size != valid_size:
+            logger.warning(
+                "%s: обнаружен неполный хвостовой вектор (%d лишних байт), "
+                "отбрасываю — ожидаемо при возобновлении прерванного прогона",
+                self.path, size - valid_size,
+            )
+            os.truncate(self.path, valid_size)
+        return whole
+
     def append(self, matrix: np.ndarray) -> list[int]:
         if matrix.ndim != 2 or matrix.shape[1] != self.dim:
             raise ValueError(f"expected (n, {self.dim}), got {matrix.shape}")
-        start = len(self)
+        start = self._repair_truncated_tail()
         data = np.ascontiguousarray(matrix, dtype=_DTYPE).tobytes()
         _append_bytes(self.path, data)
         return list(range(start, start + matrix.shape[0]))
