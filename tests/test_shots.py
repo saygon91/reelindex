@@ -35,6 +35,29 @@ def test_store_shots_writes_rows(tmp_path, tiny_video):
     store.close()
 
 
+def test_store_shots_is_idempotent(tmp_path, tiny_video):
+    """Находка (Правка 4): store_shots вставлял планы без удаления
+    существующих — повторный вызов (возобновление после обрыва) давал два
+    плана вместо одного, тот же дефект, что был исправлен для frames.
+    Перед вставкой старые строки этого media_id должны удаляться, как в
+    store_speech/store_transcript."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "one.mp4")
+    store = Store.connect(tmp_path / "index.db")
+    (media_id,) = ingest_folder(store, src)
+
+    first = store_shots(store, media_id, src / "one.mp4")
+    second = store_shots(store, media_id, src / "one.mp4")
+
+    rows = store.conn.execute(
+        "SELECT COUNT(*) c FROM shots WHERE media_id = ?", (media_id,)
+    ).fetchone()
+    assert len(first) == len(second)
+    assert rows["c"] == len(second)
+    store.close()
+
+
 def test_detect_shots_returns_empty_for_content_without_cuts(static_video):
     # однородная заливка без монтажных склеек — детектор не должен найти границ
     assert detect_shots(static_video) == []
