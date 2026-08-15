@@ -1,10 +1,57 @@
 import shutil
+import subprocess
 
 import pytest
 
+import reelindex.pipeline as pipeline_module
 from reelindex.cli import main
 
 pytestmark = pytest.mark.slow
+
+
+def test_index_reports_errors_separately_and_exits_nonzero(tmp_path, tiny_video, capsys, monkeypatch):
+    """Находка (Правка 1): раньше CLI печатал len(store.list_media()) —
+    число найденных файлов, а не успешно обработанных — и всегда
+    возвращал 0. Прогон, где каждый файл лёг на этапе proxy, рапортовал
+    «проиндексировано файлов: N» с нулевым кодом возврата. Число ошибок
+    обязано печататься отдельно от успешных, а код возврата — быть
+    ненулевым, если хоть один файл провалился."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "good.mp4")
+    shutil.copy(tiny_video, src / "bad.mp4")
+    db, work = tmp_path / "index.db", tmp_path / "work"
+
+    real_make_proxy = pipeline_module.make_proxy
+
+    def flaky_make_proxy(store, media_id, workdir, cfg):
+        row = store.get_media(media_id)
+        if row["path"].endswith("bad.mp4"):
+            raise subprocess.CalledProcessError(1, ["ffmpeg"])
+        return real_make_proxy(store, media_id, workdir, cfg)
+
+    monkeypatch.setattr(pipeline_module, "make_proxy", flaky_make_proxy)
+
+    code = main(["index", str(src), "--db", str(db), "--work", str(work)])
+    out = capsys.readouterr().out.lower()
+
+    assert code != 0
+    assert "успешно" in out and "1" in out
+    assert "ошиб" in out
+
+
+def test_index_all_succeed_reports_zero_errors_and_exits_zero(tmp_path, tiny_video, capsys):
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "one.mp4")
+    db, work = tmp_path / "index.db", tmp_path / "work"
+
+    code = main(["index", str(src), "--db", str(db), "--work", str(work)])
+    out = capsys.readouterr().out.lower()
+
+    assert code == 0
+    assert "успешно" in out
+    assert "0 с ошибками" in out
 
 
 def test_index_then_status(tmp_path, tiny_video, capsys):

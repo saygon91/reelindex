@@ -57,9 +57,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "index":
         store = Store.connect(args.db)
-        index_folder(store, args.folder, args.work, cfg, args.model)
-        print(f"проиндексировано файлов: {len(store.list_media())}")
-        return 0
+        summary = index_folder(store, args.folder, args.work, cfg, args.model)
+        # Печатаем успешные и ошибочные раздельно и всегда явно (а не
+        # только когда ошибки есть) — раньше здесь печаталось общее число
+        # найденных файлов, что делало полный провал неотличимым от успеха.
+        print(f"проиндексировано файлов: {summary.succeeded} успешно, "
+              f"{summary.failed} с ошибками")
+        return 1 if summary.failed else 0
 
     # status/search/cut только читают. Store.connect создаёт файл базы сам
     # (это делает sqlite3.connect), а EmbeddingStore.open создаёт рабочий

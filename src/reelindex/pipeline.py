@@ -20,6 +20,7 @@
 прогона остаются на диске ничем не адресуемыми — они не портят данные (ни
 одна строка `frames` на них не сошлётся), только занимают место.
 """
+from dataclasses import dataclass
 from pathlib import Path
 
 from .asr import store_transcript
@@ -191,22 +192,52 @@ def index_media(store: Store, media_id: int, workdir: str | Path,
             store.set_job(media_id, "asr", "skipped")
 
 
+@dataclass(frozen=True)
+class IndexSummary:
+    """Итог одного прогона index_folder.
+
+    Раньше вызывающая сторона (cli.py) печатала len(store.list_media()) —
+    число найденных файлов, а не успешно обработанных, и всегда возвращала
+    код 0. Прогон, где каждый файл лёг на каком-то этапе (например,
+    исчерпание места на диске), рапортовал «проиндексировано файлов: N»
+    с нулевым кодом возврата — успех неотличим от полного провала. total
+    считается по числу файлов, отданных ingest_folder (то есть уже без
+    файлов, пропущенных на самом ingest — тех, что probe() не смог
+    разобрать: это не провал этапов конвейера, а файлы, которые вообще не
+    являются валидным видео).
+    """
+    total: int
+    succeeded: int
+    failed: int
+    failed_ids: tuple[int, ...]
+
+
 def index_folder(store: Store, folder: str | Path, workdir: str | Path,
-                  cfg: Config, model_path: str | Path) -> None:
+                  cfg: Config, model_path: str | Path) -> IndexSummary:
     """Обойти папку и провести каждый найденный файл через index_media.
 
     Ошибка одного файла (на любом этапе) пишется в jobs под синтетической
     стадией "pipeline" и не прерывает обход остальных — сточасовой архив не
     должен вставать целиком из-за одного битого файла. Конкретный этап, на
     котором файл лёг, виден отдельно: его пишет _run_stage внутри
-    index_media, до того как исключение долетит сюда.
+    index_media, до того как исключение долетит сюда. Список провалившихся
+    media_id возвращается в IndexSummary, чтобы вызывающая сторона могла
+    отличить настоящий успех от прогона, где всё легло, но обход не упал.
     """
     media_ids = ingest_folder(store, folder, cfg)
     work = Path(workdir)
     emb_store = EmbeddingStore.open(work / "embeddings.npy", cfg.embedding_dim)
     embedder = Embedder.load(cfg, pick_device())
+    failed_ids: list[int] = []
     for media_id in media_ids:
         try:
             index_media(store, media_id, work, emb_store, embedder, cfg, model_path)
         except Exception as exc:
             store.set_job(media_id, "pipeline", "error", error=repr(exc))
+            failed_ids.append(media_id)
+    return IndexSummary(
+        total=len(media_ids),
+        succeeded=len(media_ids) - len(failed_ids),
+        failed=len(failed_ids),
+        failed_ids=tuple(failed_ids),
+    )
