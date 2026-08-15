@@ -22,6 +22,10 @@ def test_ingest_folder_adds_media(tmp_path, tiny_video):
     assert {r["path"].split("/")[-1] for r in rows} == {"one.mp4", "two.mp4"}
     assert all(r["duration_probed_s"] > 0 for r in rows)
     assert all(r["codec"] == "h264" for r in rows)
+    assert all(r["has_audio"] == 1 for r in rows), (
+        "tiny_video собран со звуковой дорожкой (see conftest.py) — has_audio "
+        "из probe() обязан долетать до строки media"
+    )
     store.close()
 
 

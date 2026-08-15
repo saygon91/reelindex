@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS media (
     codec TEXT, w INTEGER, h INTEGER, fps REAL,
     created_at TEXT, gps_lat REAL, gps_lon REAL,
     proxy_path TEXT, audio_path TEXT,
+    has_audio INTEGER,
     has_speech INTEGER,
     flags TEXT
 );

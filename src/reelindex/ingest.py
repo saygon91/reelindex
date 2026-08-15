@@ -64,6 +64,7 @@ def ingest_folder(store: Store, folder: str | Path, config: Config | None = None
             created_at=info.created_at,
             gps_lat=info.gps_lat,
             gps_lon=info.gps_lon,
+            has_audio=int(info.has_audio),
         )
         ids.append(media_id)
         store.set_job(media_id, "ingest", "done")

@@ -108,14 +108,29 @@ def make_proxy(store: Store, media_id: int, workdir: str | Path,
         check=True, capture_output=True,
     )
     # check=False: видео без звуковой дорожки — нормальная ситуация в
-    # архиве, и отсутствие аудио не повод ронять этап.
-    subprocess.run(
+    # архиве, и отсутствие аудио не повод ронять этап. Но это осмысленно
+    # только когда дорожки действительно нет (row["has_audio"] — из
+    # probe(), см. probe.py). Если дорожка есть, а извлечение всё равно
+    # упало (ffmpeg оборвался на середине), результат — битый или пустой
+    # wav, который ничем не отличается от «звука нет»: detect_speech ловит
+    # ошибку чтения и молча возвращает [], и файл получает «речи нет» без
+    # всякого следа сбоя. Различаем эти два случая явно.
+    has_audio = bool(row["has_audio"])
+    audio_result = subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-i", source,
          "-vn", "-ar", str(cfg.audio_sample_rate), "-ac", "1",
          "-c:a", "pcm_s16le", str(audio)],
         check=False, capture_output=True,
     )
-    if not audio.exists():
+    if has_audio:
+        if audio_result.returncode != 0 or not audio.exists() or audio.stat().st_size == 0:
+            stderr = audio_result.stderr.decode(errors="replace") if audio_result.stderr else ""
+            raise RuntimeError(
+                f"извлечение аудио для media_id={media_id} упало (ffmpeg код "
+                f"{audio_result.returncode}), хотя дорожка есть по данным probe(): "
+                f"{stderr[-500:]}"
+            )
+    elif not audio.exists():
         audio.write_bytes(b"")
 
     actual = decoded_duration(proxy)

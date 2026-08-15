@@ -19,6 +19,17 @@ def _one_media(tmp_path, tiny_video):
     return store, media_id
 
 
+@pytest.fixture(scope="session")
+def silent_video(tmp_path_factory):
+    """2 секунды 320x240@10fps без звуковой дорожки вовсе — has_audio=False."""
+    d = tmp_path_factory.mktemp("silent_fixture")
+    out = d / "silent.mp4"
+    _run(["ffmpeg", "-v", "error", "-y",
+          "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10:duration=2",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", str(out)])
+    return out
+
+
 def _run(args: list[str]) -> None:
     subprocess.run(args, check=True, capture_output=True)
 
@@ -114,6 +125,53 @@ def test_proxy_is_h264_and_capped_height(tmp_path, tiny_video):
     info = probe(proxy)
     assert info.codec == "h264"
     assert info.height <= 720
+    store.close()
+
+
+def test_missing_audio_track_is_not_an_error(tmp_path, silent_video):
+    """Находка (Правка 3): видео без звуковой дорожки — норма, а не сбой.
+    has_audio из probe() должен быть False, и make_proxy обязан пройти
+    штатно с пустым wav на выходе."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(silent_video, src / "one.mp4")
+    store = Store.connect(tmp_path / "index.db")
+    (media_id,) = ingest_folder(store, src)
+    assert store.get_media(media_id)["has_audio"] == 0
+
+    proxy, audio = make_proxy(store, media_id, tmp_path / "work", Config())
+
+    assert proxy.exists() and proxy.stat().st_size > 0
+    assert audio.exists()  # пустой wav — ожидаемо, звука в источнике нет
+    assert store.job_status(media_id, "proxy") == "done"
+    store.close()
+
+
+def test_audio_extraction_failure_with_audio_track_is_a_stage_error(tmp_path, tiny_video, monkeypatch):
+    """Находка (Правка 3): make_proxy извлекает звук с check=False осознанно
+    — видео без дорожки это норма. Но если ffmpeg упал на середине
+    извлечения аудио у файла, где дорожка есть (has_audio=True), это сбой
+    этапа, а не «речи нет». Раньше здесь молча оставался битый wav,
+    detect_speech ловил ошибку чтения и возвращал [] без всякого следа
+    сбоя."""
+    store, media_id = _one_media(tmp_path, tiny_video)
+    assert store.get_media(media_id)["has_audio"] == 1
+
+    real_run = subprocess.run
+
+    def flaky_run(args, **kwargs):
+        # Различаем именно команду извлечения аудио по флагу -c:a, а не по
+        # порядковому номеру вызова: перед транскодом видео make_proxy сам
+        # зовёт ffprobe (source_avg_fps), так что вызовов subprocess.run
+        # больше двух.
+        if "-c:a" in args:
+            return subprocess.CompletedProcess(args, returncode=1, stdout=b"", stderr=b"boom")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr("reelindex.proxy.subprocess.run", flaky_run)
+
+    with pytest.raises(RuntimeError):
+        make_proxy(store, media_id, tmp_path / "work", Config())
     store.close()
 
 
