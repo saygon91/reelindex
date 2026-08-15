@@ -30,6 +30,10 @@ class Config:
     # frame sampling
     sample_fps: float = 1.0
     metric_frame_size: tuple[int, int] = (320, 180)
+    # допуск между ожидаемым числом кадров (duration * sample_fps) и
+    # фактически обработанным iter_frames; на границах файла возможен сдвиг
+    # на кадр-другой из-за округления шага сэмплирования — это не сбой
+    frame_count_tolerance: int = 2
 
     # shot detection
     # порог чувствительности PySceneDetect ContentDetector; 27.0 — дефолт

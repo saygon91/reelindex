@@ -213,6 +213,67 @@ def test_undecodable_proxy_with_nonzero_duration_does_not_mark_frames_done(tmp_p
     ).fetchone()["c"] == 0
 
 
+def test_partial_decode_with_nonzero_frames_still_flags_frames_error(tmp_path, tiny_video, monkeypatch):
+    """Находка (Правка 2): раньше _index_frames считал этап выполненным,
+    если обработан хотя бы один кадр. Обрубленный поток (файл на треть
+    длины) отдаёт часть кадров и завершается точно так же, как честный
+    конец файла, — total > 0, но заметно меньше ожидаемого по длительности
+    и sample_fps. Такой недостаток обязан попадать в ошибку, а не
+    молчаливо помечаться done навсегда."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "one.mp4")
+    cfg = replace(Config(), sample_fps=5.0)
+    store = Store.connect(tmp_path / "index.db")
+    (media_id,) = ingest_folder(store, src)
+    emb = EmbeddingStore.open(tmp_path / "emb.npy", cfg.embedding_dim)
+    embedder = Embedder.load(cfg, pick_device())
+
+    make_proxy(store, media_id, tmp_path / "work", cfg)
+    row = store.get_media(media_id)
+    proxy = Path(row["proxy_path"])
+    store_shots(store, media_id, proxy, cfg)
+
+    real_iter_frames = pipeline_module.iter_frames
+    full = list(real_iter_frames(proxy, cfg.sample_fps))
+    assert len(full) >= 6, "нужно достаточно кадров, чтобы треть заметно недотягивала"
+    third = max(1, len(full) // 3)
+
+    def truncated_iter_frames(path, sample_fps):
+        # отдать только первую треть кадров и молча завершиться — так же,
+        # как честный конец файла (без исключения)
+        yield from full[:third]
+
+    monkeypatch.setattr(pipeline_module, "iter_frames", truncated_iter_frames)
+
+    with pytest.raises(Exception):
+        index_media(store, media_id, tmp_path / "work", emb, embedder, cfg,
+                    model_path=tmp_path / "no-model.bin")
+
+    assert store.job_status(media_id, "frames") == "error"
+
+
+def test_frame_count_within_tolerance_is_not_an_error(tmp_path, tiny_video):
+    """Сдвиг на кадр-другой на границе файла — нормальная погрешность
+    округления шага сэмплирования, а не сбой декода."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "one.mp4")
+    cfg = Config()
+    store = Store.connect(tmp_path / "index.db")
+    (media_id,) = ingest_folder(store, src)
+    emb = EmbeddingStore.open(tmp_path / "emb.npy", cfg.embedding_dim)
+    embedder = Embedder.load(cfg, pick_device())
+
+    make_proxy(store, media_id, tmp_path / "work", cfg)
+    row = store.get_media(media_id)
+    proxy = Path(row["proxy_path"])
+    store_shots(store, media_id, proxy, cfg)
+
+    pipeline_module._index_frames(store, media_id, proxy, emb, embedder, cfg)
+    assert store.job_status(media_id, "frames") == "done"
+
+
 def test_index_folder_isolates_a_broken_speech_stage_and_flags_it(tmp_path, tiny_video, monkeypatch):
     """До этой правки автотестами был покрыт только сбой на этапе proxy.
     Сбой на этапе speech (например, ValueError из detect_speech при
