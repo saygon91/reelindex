@@ -1,10 +1,15 @@
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
 import reelindex.pipeline as pipeline_module
+from reelindex.assemble import hits_to_edl, render
 from reelindex.cli import main
+from reelindex.config import Config
+from reelindex.search import ShotHit
+from reelindex.store import Store
 
 pytestmark = pytest.mark.slow
 
@@ -52,6 +57,57 @@ def test_index_all_succeed_reports_zero_errors_and_exits_zero(tmp_path, tiny_vid
     assert code == 0
     assert "успешно" in out
     assert "0 с ошибками" in out
+
+
+def test_clean_proxy_frees_space_and_search_and_cut_still_work(tmp_path, tiny_video, capsys):
+    """Находка (Правка 5): прокси-кэш нигде не удалялся, хотя
+    спецификация прямо описывает его как удаляемый (0.83 ГБ/час,
+    архив в сто часов не влезает в свободное место целевой машины).
+    После очистки поиск и сборка обязаны продолжать работать — нарезка
+    идёт из оригиналов (media.path), а не из прокси."""
+    src = tmp_path / "clips"
+    src.mkdir()
+    shutil.copy(tiny_video, src / "one.mp4")
+    db, work = tmp_path / "index.db", tmp_path / "work"
+
+    assert main(["index", str(src), "--db", str(db), "--work", str(work)]) == 0
+    proxy_files = list(work.glob("*_proxy.mp4"))
+    audio_files = list(work.glob("*_audio.wav"))
+    assert proxy_files and audio_files
+
+    assert main(["clean-proxy", "--db", str(db), "--work", str(work)]) == 0
+    out = capsys.readouterr().out.lower()
+    assert "1" in out  # один файл почищен
+    assert not any(p.exists() for p in proxy_files)
+    assert not any(p.exists() for p in audio_files)
+
+    store = Store.connect(db)
+    media_row = store.list_media()[0]
+    assert media_row["proxy_path"] is None
+    assert media_row["audio_path"] is None
+    assert Path(media_row["path"]).exists(), "оригинал очистка не трогает"
+
+    # Сборка резервированно резервирует из оригинала — доказываем это,
+    # склеив EDL из уже проиндексированного кадра напрямую (обходя порог
+    # похожести CLIP, который на синтетическом материале ненадёжен).
+    cfg = Config()
+    frame_row = store.conn.execute(
+        "SELECT shot_id FROM frames WHERE media_id = ? LIMIT 1", (media_row["id"],)
+    ).fetchone()
+    shot = store.conn.execute(
+        "SELECT start_s, end_s FROM shots WHERE id = ?", (frame_row["shot_id"],)
+    ).fetchone()
+    hit = ShotHit(shot_id=frame_row["shot_id"], media_id=media_row["id"],
+                  media_path=media_row["path"], start_s=shot["start_s"], end_s=shot["end_s"],
+                  score=1.0, best_t_s=shot["start_s"], emb_idx=0)
+    edl = hits_to_edl(store, [hit], cfg)
+    assert edl["clips"][0]["media_path"] == media_row["path"]
+    out_path = render(edl, tmp_path / "cut.mp4", cfg)
+    assert out_path.exists() and out_path.stat().st_size > 0
+
+    # search() не падает и не трогает прокси — используется тот же индекс
+    assert main(["search", "anything", "--db", str(db), "--work", str(work)]) == 0
+    store.close()
 
 
 def test_index_then_status(tmp_path, tiny_video, capsys):

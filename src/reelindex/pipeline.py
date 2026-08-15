@@ -180,8 +180,13 @@ def index_media(store: Store, media_id: int, workdir: str | Path,
         _run_stage(store, media_id, "proxy",
                    lambda: make_proxy(store, media_id, workdir, cfg))
         row = store.get_media(media_id)
-    proxy = Path(row["proxy_path"])
-    audio = Path(row["audio_path"])
+    # None, а не отсутствующий путь: cleanup.clean_proxies обнуляет
+    # proxy_path/audio_path у media, чьи этапы 2-5 уже завершены — тогда
+    # ветки ниже все пропущены (job_status уже "done"/"skipped"), и proxy/
+    # audio нигде не разыменовываются. Голый Path(None) здесь раньше падал
+    # с TypeError даже когда переиндексация файлу вообще не требовалась.
+    proxy = Path(row["proxy_path"]) if row["proxy_path"] else None
+    audio = Path(row["audio_path"]) if row["audio_path"] else None
 
     if store.job_status(media_id, "shots") != "done":
         _run_stage(store, media_id, "shots",

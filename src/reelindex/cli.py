@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from .assemble import hits_to_edl, render
+from .cleanup import clean_proxies
 from .config import Config
 from .embed import Embedder, pick_device
 from .embstore import EmbeddingStore
@@ -52,6 +53,12 @@ def main(argv: list[str] | None = None) -> int:
     p_status = sub.add_parser("status", help="показать состояние индекса")
     _common(p_status)
 
+    p_clean = sub.add_parser(
+        "clean-proxy",
+        help="удалить прокси-кэш (видео+аудио) для файлов с завершёнными этапами",
+    )
+    _common(p_clean)
+
     args = parser.parse_args(argv)
     cfg = Config()
 
@@ -78,6 +85,17 @@ def main(argv: list[str] | None = None) -> int:
               f"(сначала выполните `reelindex index`)")
         return 0
     store = Store.connect(args.db)
+
+    if args.command == "clean-proxy":
+        # Прокси проектируется как удаляемый кэш (см. спецификацию):
+        # метрики, эмбеддинги и расшифровка уже в индексе, финальная
+        # нарезка всегда идёт из media.path — оригинала, не из прокси.
+        # Чистим только media, у которых shots/frames/speech/asr завершены
+        # — файлам, ещё не прошедшим индексацию, прокси нужен.
+        cleaned, freed_bytes = clean_proxies(store, cfg)
+        freed_mb = freed_bytes / (1024 * 1024)
+        print(f"прокси-кэш удалён у {cleaned} файлов, освобождено {freed_mb:.1f} МБ")
+        return 0
 
     if args.command == "status":
         rows = store.list_media()
