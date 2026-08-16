@@ -8,3 +8,4 @@ work/
 *.npy
 models/
 tests/fixtures/
+*.egg-info/
