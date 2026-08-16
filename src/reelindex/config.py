@@ -44,6 +44,9 @@ class Config:
     clip_model: str = "ViT-B-32"
     clip_pretrained: str = "laion2b_s34b_b79k"
     embedding_dim: int = 512
+    # имя переменной окружения, которой Embedder.load временно включает
+    # офлайн-режим HF Hub на время попытки загрузки из локального кэша
+    hf_hub_offline_env: str = "HF_HUB_OFFLINE"
 
     # speech
     # доля речи в дорожке, ниже которой файл считается неречевым и ASR пропускается
