@@ -9,3 +9,4 @@ work/
 models/
 tests/fixtures/
 *.egg-info/
+.claude/settings.local.json
